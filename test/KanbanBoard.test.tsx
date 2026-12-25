@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
 import { StrictMode } from 'react'
 import { renderToString } from 'react-dom/server'
@@ -79,6 +79,22 @@ test.each(['{Escape}', '{Tab}'])('keyboard: %s puts the card back and sends noth
   expect(onCardMove).not.toHaveBeenCalled()
 })
 
+test('a click somewhere else puts a card back that the keyboard holds', async () => {
+  const { user, onCardMove } = setup()
+  act(() => card('a').focus())
+  await user.keyboard(' {ArrowRight}')
+  await user.click(screen.getByRole('heading', { name: 'Done' }))
+  expect(shown()).toEqual(['a b c', 'd', ''])
+  expect(onCardMove).not.toHaveBeenCalled()
+})
+
+test('holding the space bar down does not drop the card again', () => {
+  setup()
+  fireEvent.keyDown(card('a'), { key: ' ' })
+  fireEvent.keyDown(card('a'), { key: ' ', repeat: true })
+  expect(card('a').dataset.held).toBe('keyboard')
+})
+
 test('arrow keys go from card to card, and each lane is one Tab stop', async () => {
   const { user } = setup()
   act(() => card('a').focus())
@@ -120,6 +136,18 @@ test('with a filter a card lands right behind the visible card above it', async 
   await user.keyboard(' {ArrowLeft}{ArrowDown} ')
   expect(shown()).toEqual(['a d c', '', ''])
   expect(onCardMove).toHaveBeenCalledExactlyOnceWith('d', 'todo', 1) // a d b c
+})
+
+test('a held card stays in view when a reload makes it fall out of the filter', async () => {
+  const ana = { id: 'ana', name: 'Ana' }
+  const { user, rerender } = setup({ cards: cards().map((each) => ({ ...each, assignee: ana })), children: <FilterBar /> })
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Assignee' }), 'Ana')
+  act(() => card('a').focus())
+  await user.keyboard(' ')
+  rerender({ cards: cards().map((each) => (each.id === 'a' ? each : { ...each, assignee: ana })) })
+  expect(shown()).toEqual(['a b c', 'd', ''])
+  await user.keyboard('{Escape}')
+  expect(shown()).toEqual(['b c', 'd', ''])
 })
 
 test('a failure is shown and can be repeated', async () => {

@@ -96,14 +96,33 @@ test('a new card gets its real id, also where a waiting move refers to it', asyn
   expect(await now().updateCard(temporary, { title: 'too early' })).toBe(false)
   void now().moveCard('a', 'done', 1)
   expect(layout()).toBe(`b c | d | ${temporary} a`)
+  now().hold({ cardId: 'b', laneId: 'done', after: temporary, by: 'pointer' })
+  now().load({ cards: [...cards(), { id: 'z', laneId: 'done', title: 'From a colleague', order: -1 }] })
 
   create.calls[0]!.resolve({ id: '77', laneId: 'done', title: 'New', order: 500 })
   await settle()
-  expect(layout()).toBe('b c | d | 77 a')
-  expect(move.calls[0]!.args).toEqual(['a', 'done', 1])
+  expect(layout()).toBe('b c | d | z 77 a')
+  expect(now().held?.after).toBe('77')
+  expect(move.calls[0]!.args).toEqual(['a', 'done', 2])
   move.calls[0]!.resolve()
   await settle()
-  expect(layout()).toBe('b c | d | 77 a')
+  expect(layout()).toBe('b c | d | z 77 a')
+})
+
+test('a new card stays at the end of its lane, whatever order number the backend uses', async () => {
+  const { now, layout } = board({ onCardCreate: async (laneId, data) => ({ title: '', ...data, laneId, id: '77', order: -1 }) })
+  await now().createCard('todo', { title: 'New' })
+  expect(layout()).toBe('a b c 77 | d | ')
+})
+
+test('a move whose neighbour disappeared uses its index', async () => {
+  const { calls, handler } = manual()
+  const { now, layout } = board({ onCardMove: handler })
+  void now().moveCard('d', 'todo', 2)
+  expect(layout()).toBe('a b d c |  | ')
+  now().load({ cards: cards().filter((card) => card.id !== 'b') })
+  expect(layout()).toBe('a c d |  | ')
+  calls[0]!.resolve()
 })
 
 test('a backend that forgets to return the new card is an error, not a card without id', async () => {
