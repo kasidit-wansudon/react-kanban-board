@@ -16,7 +16,8 @@ export const defaultMessages = {
   saving: 'Saving',
   collapse: (lane: string) => `Collapse ${lane}`,
   expand: (lane: string) => `Expand ${lane}`,
-  cardCount: (count: number, limit: number | null) => (limit === null ? `${count} cards` : `${count} of at most ${limit} cards`),
+  cardCount: (count: number, limit: number | null) =>
+    limit === null ? `${count} ${count === 1 ? 'card' : 'cards'}` : `${count} of at most ${limit}`,
   overLimit: 'over the limit',
   emptyLane: 'No cards',
   addCard: 'Add card',

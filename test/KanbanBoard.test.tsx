@@ -319,6 +319,12 @@ test('without handlers the board is read-only', async () => {
   expect(shown()).toEqual(['a b c', 'd', ''])
 })
 
+test('the number of cards is said in words', () => {
+  setup({ lanes: lanes.map((lane) => ({ ...lane, wipLimit: lane.id === 'todo' ? 2 : null })) })
+  expect(screen.getByRole('region', { name: 'To Do' })).toHaveTextContent('3 of at most 2, over the limit')
+  expect(screen.getByRole('region', { name: 'Doing' })).toHaveTextContent(/1 card(?!s)/)
+})
+
 test('two boards on one page have separate state and separate ids', async () => {
   const Count = () => <output>{useBoardStore((board) => board.cards.length)}</output>
   render(
