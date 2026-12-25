@@ -110,7 +110,7 @@ const handlers = restHandlers('/api', { headers: () => ({ authorization: `Bearer
 | `POST /cards/:id/move` | `laneId`, `index` | none needed |
 | `DELETE /cards/:id` | | none needed; 404 counts as deleted |
 
-An error answer may carry `{ "message": "..." }`, which is shown to the user. [`example/api.ts`](example/api.ts) is a complete backend in 50 lines.
+An error answer may carry `{ "message": "..." }`, which is shown to the user. [`example/api.ts`](example/api.ts) is a complete backend in about 50 lines.
 
 ## Your own controls
 
