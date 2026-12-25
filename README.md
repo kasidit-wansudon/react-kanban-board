@@ -148,7 +148,7 @@ Other props: `people` and `labels` (choices in the editor; by default what the c
 
 ```bash
 npm test               # rules, queue, keyboard, REST against a real local HTTP server
-npm run test:browser   # mouse, touch and keys in an installed Chrome
+npm run test:browser   # mouse, touch and keys in Chrome or Chromium (CHROME_PATH=/path/to/chrome names one)
 npm run typecheck
 ```
 
