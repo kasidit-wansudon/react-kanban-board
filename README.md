@@ -2,7 +2,7 @@
 
 A Kanban board component for React 18 and 19. Cards move by mouse, touch or keyboard; lanes can have a WIP limit; every change shows at once and is saved in the background through functions you provide.
 
-The part worth reading is what happens when saving fails. The board does not go back to an old snapshot, because that would also throw away whatever the user did in the meantime. It keeps the saved cards and a queue of unsaved changes, and draws one on top of the other. A failed change is left out of the queue; everything after it stays, and goes to your backend with a corrected position.
+The part worth reading is what happens when saving fails. The board does not go back to an old snapshot, because that would also throw away whatever the user did in the meantime. It keeps the saved cards and a queue of unsaved changes, and draws one on top of the other. A failed change is left out of the queue; everything after it stays, and goes to your backend with a corrected position. If several changes fail, all of them are listed and can be repeated together.
 
 ## Install
 
@@ -70,7 +70,7 @@ npm run dev
 | Arrows, Home, End | go to another card | move it |
 | Escape, Tab | | put it back |
 
-Each lane is one Tab stop. Every step is announced to screen readers with lane and position. On touch screens, press and hold to pick up a card.
+The cards of a lane are one Tab stop. Every step is announced to screen readers with lane and position. The focus follows a card into another lane, and back when saving fails. On touch screens, press and hold to pick up a card.
 
 Pointer and touch dragging is done by [dnd-kit](https://dndkit.com). The keys are handled here, because the board knows its lanes and positions, and dnd-kit would have to work them out from pixels.
 
@@ -91,7 +91,7 @@ onError?:     (error: unknown, change: Change) => void
 - Calls are made one after the other, never two at once. Otherwise an index could reach the backend before the move it depends on.
 - `toIndex` is the position among the other cards of the lane. Take the card out, then insert it at that index.
 - In `onCardUpdate` a cleared field is present with the value `undefined`.
-- A rejected promise undoes the change and shows a message with "Try again".
+- A rejected promise undoes the change and adds it to a list with "Try again", which repeats the whole list. A newer change to the same card takes an older one of the same kind off the list.
 
 `restHandlers` provides all four for a JSON backend, with a timeout:
 
@@ -130,7 +130,7 @@ function Saving() {
 </KanbanBoard>
 ```
 
-The store has `cards`, `lanes`, `filter`, `setFilter`, `problem`, `retry`, and `moveCard`, `createCard`, `updateCard`, `deleteCard`, which resolve to `true` or `false`. Use `BoardProvider` and `BoardView` to place the lanes somewhere else in your layout.
+The store has `cards`, `lanes`, `filter`, `setFilter`, `problems`, `retry`, `dismissProblems`, and `moveCard`, `createCard`, `updateCard`, `deleteCard`, which resolve to `true` or `false`. Use `BoardProvider` and `BoardView` to place the lanes somewhere else in your layout.
 
 Other props: `people` and `labels` (choices in the editor; by default what the cards already use) and `messages` (every text, for translation). Colours are CSS variables on `.kb-board` and follow the `color-scheme` of the page. All types are in [`src/board.ts`](src/board.ts).
 

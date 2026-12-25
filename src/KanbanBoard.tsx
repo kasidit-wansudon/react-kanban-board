@@ -6,7 +6,7 @@ import { apply, cardsIn, isFull, matches, type Card } from './board.ts'
 import { CardEditor } from './CardEditor.tsx'
 import { BoardProvider, useBoard, useBoardStore, type BoardProviderProps } from './context.tsx'
 import { CardFace, LaneColumn } from './LaneColumn.tsx'
-import { WipLimitError, type Held } from './store.ts'
+import { cardIdOf, WipLimitError, type Held, type Problem } from './store.ts'
 
 /** The board with its own state. `children` are shown above the lanes and can use `useBoardStore`. */
 export function KanbanBoard({ children, ...props }: BoardProviderProps) {
@@ -23,9 +23,10 @@ const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : us
 /** Only the lanes, for layouts that place the provider themselves. */
 export function BoardView() {
   const { store, id, messages: m } = useBoard()
-  const { lanes, cards, held, filter, problem, retry, dismissProblem } = useBoardStore((board) => board)
+  const { lanes, cards, held, filter, problems, retry, dismissProblems } = useBoardStore((board) => board)
   const root = useRef<HTMLDivElement>(null)
-  const focusNext = useRef<string | null>(null)
+  /** The card that has the focus. React does not report a blur when it removes the element. */
+  const focused = useRef<string | null>(null)
   const [spoken, setSpoken] = useState('')
   const [activeCard, setActiveCard] = useState<string>()
   const [openCard, setOpenCard] = useState<string>()
@@ -39,16 +40,20 @@ export function BoardView() {
     return cardsIn(placed, laneId).filter((card) => card.id === place?.cardId || matches(card, filter))
   }
 
-  // A card that changes lane is a new element, so the keyboard focus has to follow it.
+  const elementOf = (cardId: string) => root.current?.querySelector<HTMLElement>(`[data-card="${CSS.escape(cardId)}"]`)
+  const heldByKeyboard = held?.by === 'keyboard'
+
+  // A card that changes lane is a new element, whether the user moved it, a save failed or new data
+  // came in. The focus follows it, but only if it was lost and is not somewhere else by now.
   useIsomorphicLayoutEffect(() => {
-    if (!focusNext.current) return
-    const target = root.current?.querySelector<HTMLElement>(`[data-card="${CSS.escape(focusNext.current)}"]`)
-    focusNext.current = null
-    target?.focus()
-    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    if (!focused.current || held?.by === 'pointer') return
+    const card = elementOf(focused.current)
+    const { activeElement } = root.current!.getRootNode() as Document | ShadowRoot
+    if (!activeElement || activeElement === document.body) card?.focus()
+    if (!card) focused.current = null
+    else if (heldByKeyboard) card.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 
-  const heldByKeyboard = held?.by === 'keyboard'
   useEffect(() => {
     if (!heldByKeyboard) return
     const cancel = () => store.getState().hold(null)
@@ -87,9 +92,10 @@ export function BoardView() {
     const place = store.getState().held
     if (!place) return
     const { lane, index } = placeOf(place)
+    const blocked = store.getState().wipMode === 'enforce' && isFull(cards, lane, place.cardId)
     void store.getState().drop()
     // A refused card is reported by the alert below, not as a drop.
-    setSpoken(store.getState().problem ? '' : m.dropped(titleOf(place.cardId), lane.title, index + 1))
+    setSpoken(blocked ? '' : m.dropped(titleOf(place.cardId), lane.title, index + 1))
   }
 
   function cancel() {
@@ -119,29 +125,26 @@ export function BoardView() {
 
   function onKeyDown(event: KeyboardEvent) {
     const cardId = (event.target as HTMLElement).closest<HTMLElement>('[data-card]')?.dataset.card
-    if (!cardId || event.ctrlKey || event.metaKey || event.altKey) return
+    if (!cardId || held?.by === 'pointer' || event.ctrlKey || event.metaKey || event.altKey) return
     const moving = held?.cardId === cardId && heldByKeyboard ? held : null
 
     if (event.key === ' ' || (event.key === 'Enter' && moving)) {
       event.preventDefault()
       if (event.repeat) return
-      focusNext.current = cardId
       if (moving) drop()
       else lift(cardId, 'keyboard')
     } else if (event.key === 'Enter') {
       event.preventDefault()
-      event.currentTarget.querySelector<HTMLElement>(`[data-card="${CSS.escape(cardId)}"]`)?.click()
+      elementOf(cardId)?.click()
     } else if (moving && (event.key === 'Escape' || event.key === 'Tab')) {
       if (event.key === 'Escape') event.preventDefault()
-      focusNext.current = event.key === 'Escape' ? cardId : null
       cancel()
     } else {
       const target = neighbour(event.key, cardId, moving)
       if (!target) return
       event.preventDefault()
-      focusNext.current = moving ? cardId : target.focus
       if (moving) carry({ ...moving, laneId: target.laneId, after: target.after })
-      else setActiveCard(target.focus ?? undefined)
+      else if (target.focus) elementOf(target.focus)?.focus()
     }
   }
 
@@ -172,12 +175,18 @@ export function BoardView() {
 
   const editing = cards.find((card) => card.id === openCard)
   const heldCard = held?.by === 'pointer' ? cards.find((card) => card.id === held.cardId) : undefined
-  const reason =
-    problem?.error instanceof WipLimitError
-      ? m.laneFull(problem.error.lane.title, problem.error.lane.wipLimit!)
-      : problem?.error instanceof Error
-        ? problem.error.message
-        : String(problem?.error ?? '')
+  /** The button that was pressed disappears, so the focus goes to the card it was about. */
+  function leaveProblems(action: () => unknown) {
+    focused.current = cardIdOf(problems.at(-1)!.change)
+    void action()
+  }
+
+  const reasonOf = ({ error }: Problem) =>
+    error instanceof WipLimitError
+      ? m.laneFull(error.lane.title, error.lane.wipLimit!)
+      : error instanceof Error
+        ? error.message
+        : String(error)
 
   return (
     <div
@@ -186,7 +195,11 @@ export function BoardView() {
       onKeyDown={onKeyDown}
       onFocus={(event) => {
         const cardId = event.target.closest<HTMLElement>('[data-card]')?.dataset.card
+        focused.current = cardId ?? null
         if (cardId) setActiveCard(cardId)
+      }}
+      onBlur={() => {
+        focused.current = null
       }}
     >
       <p id={`${id}instructions`} className="kb-hidden">
@@ -234,13 +247,17 @@ export function BoardView() {
         </DragOverlay>
       </DragDropProvider>
       <div role="alert" className="kb-alert">
-        {problem && (
-          <div className="kb-problem">
-            <span>{m.cardFailed(problem.title, m.failed[problem.change.type], reason)}</span>
-            <button type="button" onClick={() => void retry()}>
+        {problems.length > 0 && (
+          <div className="kb-problems">
+            <ul>
+              {problems.map((problem, index) => (
+                <li key={index}>{m.cardFailed(problem.title, m.failed[problem.change.type], reasonOf(problem))}</li>
+              ))}
+            </ul>
+            <button type="button" onClick={() => leaveProblems(retry)}>
               {m.retry}
             </button>
-            <button type="button" onClick={dismissProblem}>
+            <button type="button" onClick={() => leaveProblems(dismissProblems)}>
               {m.dismiss}
             </button>
           </div>
@@ -253,7 +270,7 @@ export function BoardView() {
           onClose={(deleted) => {
             const lane = shownIn(editing.laneId, null)
             const index = lane.findIndex((card) => card.id === editing.id)
-            focusNext.current = deleted ? ((lane[index + 1] ?? lane[index - 1])?.id ?? null) : editing.id
+            focused.current = deleted ? ((lane[index + 1] ?? lane[index - 1])?.id ?? null) : editing.id
             setOpenCard(undefined)
           }}
         />

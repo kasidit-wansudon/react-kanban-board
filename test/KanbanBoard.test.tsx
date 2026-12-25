@@ -118,6 +118,7 @@ test('enforce: the full lane warns while the card is over it, and the drop is re
   expect(shown()).toEqual(['a b c', 'd', ''])
   expect(doing).not.toHaveAttribute('data-over')
   expect(screen.getByRole('alert')).toHaveTextContent('"Card a" was not moved: Doing is full (limit 1).')
+  expect(spoken()).toBe('')
   expect(within(doing).queryByRole('button', { name: /Add card/ })).toBeNull()
   expect(onCardMove).not.toHaveBeenCalled()
 
@@ -160,6 +161,32 @@ test('a failure is shown and can be repeated', async () => {
   await user.click(screen.getByRole('button', { name: 'Try again' }))
   expect(shown()).toEqual(['b c', 'a d', ''])
   expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+  expect(card('a')).toHaveFocus() // the button is gone
+})
+
+test('the focus follows a card that comes back because saving failed', async () => {
+  const { calls, handler } = manual()
+  const { user } = setup({ onCardMove: handler })
+  act(() => card('a').focus())
+  await user.keyboard(' {ArrowRight} ')
+  await act(async () => calls[0]!.reject(new Error('offline')))
+  expect(shown()).toEqual(['a b c', 'd', ''])
+  expect(card('a')).toHaveFocus()
+})
+
+test('the board does not take the focus from where the user went', async () => {
+  const { calls, handler } = manual()
+  const { user } = setup({ onCardMove: handler })
+  act(() => card('a').focus())
+  await user.keyboard('{ArrowUp} {ArrowRight} ')
+  const done = screen.getByRole('region', { name: 'Done' })
+  await user.click(within(done).getByRole('button', { name: /Add card/ }))
+  await act(async () => calls[0]!.reject(new Error('offline')))
+  await user.keyboard('New card{Enter}')
+  const input = screen.getByRole('textbox', { name: 'New card in Done' })
+  expect(input).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(within(done).getByRole('button', { name: /Add card/ })).toHaveFocus()
 })
 
 test('the editor sends only what was edited and does not undo a change that came in meanwhile', async () => {
@@ -186,6 +213,56 @@ test('clearing a field is a change, saving without a change is not', async () =>
   await user.clear(screen.getByRole('textbox', { name: 'Description' }))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(onCardUpdate).toHaveBeenCalledExactlyOnceWith('a', { description: undefined })
+})
+
+test('values that the editor cannot show are left alone', async () => {
+  const former = { id: 'eva', name: 'Eva' }
+  const { user, onCardUpdate } = setup({
+    people: [{ id: 'ana', name: 'Ana' }],
+    cards: cards().map((each) => ({ ...each, assignee: former, dueDate: '31/05/2030', description: 'one\r\ntwo' })),
+  })
+  await user.click(card('a'))
+  expect(screen.getByRole('combobox', { name: 'Assignee' })).toHaveDisplayValue('Eva')
+  await user.type(screen.getByRole('textbox', { name: 'Title' }), '!')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onCardUpdate).toHaveBeenCalledExactlyOnceWith('a', { title: 'Card a!' })
+})
+
+test('a choice stays when the card it came from disappears', async () => {
+  const all = cards().map((each) => (each.id === 'b' ? { ...each, assignee: { id: 'ben', name: 'Ben' } } : each))
+  const { user, onCardUpdate, rerender } = setup({ cards: all })
+  await user.click(card('a'))
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Assignee' }), 'Ben')
+  rerender({ cards: all.filter((each) => each.id !== 'b') })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onCardUpdate).toHaveBeenCalledExactlyOnceWith('a', { assignee: { id: 'ben', name: 'Ben' }, assigneeId: 'ben' })
+})
+
+test('the form that filled a lane leaves the focus on the message in its place', async () => {
+  const { user } = setup({ wipMode: 'enforce' })
+  const doing = screen.getByRole('region', { name: 'Doing' })
+  await user.click(within(doing).getByRole('button', { name: /Add card/ }))
+  await user.keyboard('New card{Enter}')
+  expect(within(doing).getByText('Doing is full (limit 2).')).toHaveFocus()
+})
+
+test('a card that was left with a click on the page does not get the focus back', async () => {
+  const { user, rerender } = setup()
+  act(() => card('a').focus())
+  await user.click(document.body)
+  rerender({ cards: cards().slice(0, 3) })
+  expect(document.body).toHaveFocus()
+})
+
+test('labels and assignee are saved as chosen', async () => {
+  const [red, blue] = [{ id: 'r', name: 'Red', color: 'red' }, { id: 'b', name: 'Blue', color: 'blue' }]
+  const ana = { id: 'ana', name: 'Ana' }
+  const { user, onCardUpdate } = setup({ people: [ana], labels: [blue], cards: cards().map((each) => ({ ...each, labels: [red] })) })
+  await user.click(card('a'))
+  await user.click(screen.getByRole('checkbox', { name: 'Blue' }))
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Assignee' }), 'Ana')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(onCardUpdate).toHaveBeenCalledExactlyOnceWith('a', { labels: [blue, red], assignee: ana, assigneeId: 'ana' })
 })
 
 test('deleting moves the focus to the next card', async () => {

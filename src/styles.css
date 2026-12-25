@@ -74,7 +74,7 @@
   bottom: 0.5rem;
   z-index: 1;
 }
-.kb-problem {
+.kb-problems {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -83,8 +83,13 @@
   border-radius: 8px;
   background: var(--kb-warn-surface);
 }
-.kb-problem span {
+.kb-problems ul {
   flex: 1 1 16rem;
+  max-height: 8rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
 }
 
 .kb-lanes {

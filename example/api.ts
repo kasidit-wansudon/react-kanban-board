@@ -42,9 +42,12 @@ export function boardApi(board: { lanes: Lane[]; cards: Card[] }, delayMs = 0) {
     let text = ''
     for await (const chunk of request) text += chunk
     await new Promise((done) => setTimeout(done, delayMs))
-    const [status, answer] = request.headers['x-fail']
-      ? [503, { message: 'the server refused the change' }]
-      : handle(request.method!, request.url!, text ? JSON.parse(text) : {})
+    let [status, answer]: ReturnType<typeof handle> = [503, { message: 'the server refused the change' }]
+    try {
+      if (!request.headers['x-fail']) [status, answer] = handle(request.method!, request.url!, text ? Object(JSON.parse(text)) : {})
+    } catch {
+      ;[status, answer] = [400, { message: 'the request cannot be read' }] // broken JSON or address
+    }
     response.writeHead(status, { 'content-type': 'application/json' })
     response.end(answer === undefined ? undefined : JSON.stringify(answer))
   }

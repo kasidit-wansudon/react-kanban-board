@@ -123,7 +123,7 @@ try {
     await saved()
     assert.equal(await layout(), 'b c | d a e | f g | h')
     await refuse.click()
-    await page.$$eval('.kb-problem button', ([retry]) => retry.click())
+    await page.$$eval('.kb-problems button', ([retry]) => retry.click())
     await saved()
     assert.equal(await serverLayout(), 'c | d a e | f g | h b')
   })
@@ -134,6 +134,34 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement.dataset.card), 'b')
     await saved()
     assert.equal(await serverLayout(), 'b c | d a e | f g | h')
+  })
+
+  await check('keyboard: the focus follows a card that comes back because saving failed', async () => {
+    const [, refuse] = await page.$$('input[type=checkbox]')
+    await refuse.click()
+    await page.focus('[data-card="b"]')
+    for (const key of ['Space', 'ArrowRight', 'ArrowRight', 'ArrowRight', 'Space']) await page.keyboard.press(key)
+    assert.equal(await layout(), 'c | d a e | f g | b h')
+    await page.waitForSelector('.kb-problems')
+    assert.equal(await layout(), 'b c | d a e | f g | h')
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.card), 'b')
+    await refuse.click()
+  })
+
+  await check('keys do nothing to a card while the mouse holds one', async () => {
+    const done = await box('done')
+    await carry('c', done.x, done.bottom - 10)
+    await page.focus('[data-card="a"]')
+    await page.keyboard.press('Space')
+    await page.keyboard.press('ArrowLeft')
+    await page.mouse.move(done.x, done.bottom - 14)
+    await frames()
+    assert.equal(await layout(), 'b | d a e | f g | h c')
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await frames()
+    assert.equal(await layout(), 'b c | d a e | f g | h')
+    await page.focus('[data-card="b"]')
   })
 
   await check('the editor opens with Enter, closes with Escape and gives the focus back', async () => {

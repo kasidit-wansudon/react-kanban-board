@@ -56,6 +56,14 @@ test('deleting a card that is already gone is fine, any other failure is not', a
   await expect(restHandlers(url, { headers: () => ({ 'x-fail': '1' }) }).onCardDelete('a')).rejects.toThrow('refused')
 })
 
+test('the example backend answers a broken request instead of falling over', async () => {
+  const url = await serve(boardApi({ lanes, cards: cards() }))
+  for (const [path, body] of [['/cards', '{'], ['/cards/%/move', '{}']] as const) {
+    expect((await fetch(url + path, { method: 'POST', body })).status).toBe(400)
+  }
+  expect((await fetch(`${url}/cards`, { method: 'POST', body: 'null' })).status).toBe(422)
+})
+
 test('ids are escaped in the address', async () => {
   const board = { lanes, cards: [{ id: '../a b/ä', laneId: 'todo', title: 'odd', order: 0 }] }
   const url = await serve(boardApi(board))

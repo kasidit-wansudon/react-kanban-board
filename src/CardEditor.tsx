@@ -1,48 +1,58 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { dueDay, type Card, type CardData, type Priority } from './board.ts'
+import { dueDay, type Card, type CardData, type Label, type Person, type Priority } from './board.ts'
 import { useBoard, useBoardStore, useChoices } from './context.tsx'
 
-/** The fields that differ from the card as it was opened, so that nothing else gets overwritten. */
-function changes(card: Card, form: FormData, choices: ReturnType<typeof useChoices>): CardData {
+/**
+ * The fields that somebody edited, so that nothing else gets overwritten. The form is compared with
+ * itself as it was opened and not with the card: an input cannot show every value, for example a
+ * line break of Windows or a date in another format, and would look edited.
+ */
+function changes(opened: FormData, form: FormData, people: Person[], labels: Label[]): CardData {
+  const edited = (name: string) => form.getAll(name).join('\n') !== opened.getAll(name).join('\n')
   const text = (name: string) => String(form.get(name) ?? '').trim()
   const data: CardData = {}
-  if (text('title') !== card.title) data.title = text('title')
-  if (text('description') !== (card.description ?? '')) data.description = text('description') || undefined
-  if (text('dueDate') !== (dueDay(card) ?? '')) data.dueDate = text('dueDate') || undefined
-  if (text('priority') !== (card.priority ?? '')) data.priority = (text('priority') || undefined) as Priority | undefined
-  if (text('assignee') !== (card.assigneeId ?? card.assignee?.id ?? '')) {
-    data.assignee = choices.people.find((person) => person.id === text('assignee'))
+  if (edited('title')) data.title = text('title')
+  if (edited('description')) data.description = text('description') || undefined
+  if (edited('dueDate')) data.dueDate = text('dueDate') || undefined
+  if (edited('priority')) data.priority = (text('priority') || undefined) as Priority | undefined
+  if (edited('assignee')) {
+    data.assignee = people.find((person) => person.id === text('assignee'))
     data.assigneeId = data.assignee?.id
   }
-  const labelIds = form.getAll('labels').map(String)
-  const before = (card.labels ?? []).map((label) => label.id)
-  if (labelIds.length !== before.length || before.some((id) => !labelIds.includes(id))) {
-    data.labels = [...choices.labels, ...(card.labels ?? [])].filter(
-      (label, index, all) => labelIds.includes(label.id) && all.findIndex((other) => other.id === label.id) === index,
-    )
-  }
+  if (edited('labels')) data.labels = labels.filter((label) => form.getAll('labels').includes(label.id))
   return data
 }
+
+/** What the card has now can always be kept, also when it is not among the choices. */
+const including = <T extends { id: string }>(choices: T[], own: T[]) => [
+  ...choices,
+  ...own.filter((item) => !choices.some(({ id }) => id === item.id)),
+]
 
 export function CardEditor({ card: current, onClose }: { card: Card; onClose: (deleted?: boolean) => void }) {
   const { messages: m } = useBoard()
   const { can, updateCard, deleteCard } = useBoardStore((board) => board)
   const [card] = useState(current)
-  const choices = useChoices()
+  // The choices stay as they were too: an option that disappears would change the form.
+  const [choices] = useState(useChoices())
+  const assigneeId = card.assigneeId ?? card.assignee?.id
+  const people = including(choices.people, assigneeId ? [{ id: assigneeId, name: assigneeId, ...card.assignee }] : [])
+  const labels = including(choices.labels, card.labels ?? [])
   const dialog = useRef<HTMLDialogElement>(null)
+  const opened = useRef<FormData>(null)
 
   useEffect(() => {
     if (!dialog.current?.open) dialog.current?.showModal()
+    opened.current = new FormData(dialog.current!.querySelector('form')!)
   }, [])
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const data = changes(card, new FormData(event.currentTarget), choices)
+    const data = changes(opened.current!, new FormData(event.currentTarget), people, labels)
     if (Object.keys(data).length) void updateCard(card.id, data)
     onClose()
   }
 
-  const labels = [...choices.labels, ...(card.labels ?? []).filter((own) => !choices.labels.some(({ id }) => id === own.id))]
   return (
     <dialog ref={dialog} className="kb-editor" aria-label={m.editCard} onClose={() => onClose()}>
       <form onSubmit={submit}>
@@ -58,9 +68,9 @@ export function CardEditor({ card: current, onClose }: { card: Card; onClose: (d
           <div className="kb-editor-row">
             <label>
               {m.assignee}
-              <select name="assignee" defaultValue={card.assigneeId ?? card.assignee?.id ?? ''}>
+              <select name="assignee" defaultValue={assigneeId ?? ''}>
                 <option value="">{m.none}</option>
-                {choices.people.map((person) => (
+                {people.map((person) => (
                   <option key={person.id} value={person.id}>
                     {person.name}
                   </option>

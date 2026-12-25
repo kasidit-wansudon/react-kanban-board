@@ -58,7 +58,7 @@ test('a failed change is undone alone; later changes stay and are sent with a co
   expect(layout()).toBe('a c | d | b')
   expect(calls[1]!.args).toEqual(['b', 'done', 0])
   expect(onError).toHaveBeenCalledExactlyOnceWith(new Error('offline'), expect.objectContaining({ cardId: 'a' }))
-  expect(now().problem?.title).toBe('Card a')
+  expect(now().problems.map((problem) => problem.title)).toEqual(['Card a'])
 
   calls[1]!.resolve()
   expect(await second).toBe(true)
@@ -84,7 +84,90 @@ test('retry repeats the failed change', async () => {
   expect(layout()).toBe('a b c | d | ')
   expect(await now().retry()).toBe(true)
   expect(layout()).toBe('b c | d | a')
-  expect(now().problem).toBeNull()
+  expect(now().problems).toEqual([])
+})
+
+test('several failures are all kept, and retry repeats them in the old order', async () => {
+  let offline = true
+  const sent: string[] = []
+  const send = async (id: string) => {
+    if (offline) throw new Error('offline')
+    sent.push(id)
+  }
+  const { now, layout } = board({ onCardMove: send, onCardUpdate: send, onCardDelete: send })
+  await Promise.all([
+    now().moveCard('a', 'done', 0),
+    now().moveCard('b', 'done', 1),
+    now().updateCard('c', { title: 'Card three' }),
+  ])
+  expect(now().problems.map((problem) => problem.title)).toEqual(['Card a', 'Card b', 'Card three'])
+  offline = false
+  await now().updateCard('c', { priority: 'high' }) // another field: the lost title stays on the list
+  expect(now().problems).toHaveLength(3)
+  expect(await now().retry()).toBe(true)
+  expect(sent).toEqual(['c', 'a', 'b', 'c'])
+  expect(layout()).toBe('c | d | a b')
+  expect(now().cards.find((card) => card.id === 'c')).toMatchObject({ title: 'Card three', priority: 'high' })
+  expect(now().problems).toEqual([])
+})
+
+test('a failure that the user has made good by hand is not repeated', async () => {
+  const onCardMove = vi.fn(async () => {}).mockRejectedValueOnce(new Error('offline'))
+  const { now, layout } = board({ onCardMove })
+  await now().moveCard('a', 'done', 0)
+  await now().moveCard('a', 'doing', 0)
+  expect(now().problems).toEqual([])
+  expect(await now().retry()).toBe(false)
+  expect(layout()).toBe('b c | a d | ')
+})
+
+test('deleting a card settles its old failures, an edit does not settle a lost move', async () => {
+  const onCardMove = vi.fn(async () => Promise.reject(new Error('offline')))
+  const { now } = board({ onCardMove, onCardUpdate: async () => {}, onCardDelete: async () => {} })
+  await now().moveCard('a', 'done', 0)
+  await now().updateCard('a', { title: 'Card one' })
+  expect(now().problems).toHaveLength(1)
+  await now().deleteCard('a')
+  expect(now().problems).toEqual([])
+})
+
+test('enforce: a refusal goes with the next change, a lost change does not', async () => {
+  const onCardMove = vi.fn(async () => {}).mockRejectedValueOnce(new Error('offline'))
+  const { now } = board({ onCardMove, wipMode: 'enforce' })
+  await now().moveCard('a', 'doing', 0) // lost
+  await now().moveCard('c', 'doing', 0)
+  await now().moveCard('b', 'doing', 0) // refused
+  expect(now().problems.map((problem) => problem.title)).toEqual(['Card a', 'Card b'])
+  await now().moveCard('d', 'done', 0)
+  expect(now().problems.map((problem) => problem.title)).toEqual(['Card a'])
+})
+
+test('enforce: what is refused when it is repeated stays on the list', async () => {
+  const offline = new Error('offline')
+  const onCardMove = vi.fn(async () => {}).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
+  const { now, layout } = board({ onCardMove, wipMode: 'enforce' })
+  await Promise.all([now().moveCard('a', 'doing', 0), now().moveCard('b', 'done', 0)])
+  await now().moveCard('c', 'doing', 0) // takes the last place
+  expect(await now().retry()).toBe(false)
+  expect(layout()).toBe('a | c d | b')
+  expect(now().problems.map((problem) => problem.title)).toEqual(['Card a'])
+  expect(now().problems[0]!.error).toBeInstanceOf(WipLimitError)
+})
+
+test('an onError that throws does not stop the queue', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const bug = new Error('a bug in the callback')
+  const { now } = board({
+    onCardMove: async () => Promise.reject(new Error('offline')),
+    onCardDelete: async () => {},
+    onError: () => {
+      throw bug
+    },
+  })
+  expect(await now().moveCard('a', 'done', 0)).toBe(false)
+  expect(await now().deleteCard('b')).toBe(true)
+  expect(log).toHaveBeenCalledExactlyOnceWith(bug)
+  log.mockRestore()
 })
 
 test('a new card gets its real id, also where a waiting move refers to it', async () => {
@@ -129,7 +212,7 @@ test('a backend that forgets to return the new card is an error, not a card with
   const { now, layout } = board({ onCardCreate: (async () => undefined) as never })
   expect(await now().createCard('done', { title: 'New' })).toBe(false)
   expect(layout()).toBe('a b c | d | ')
-  expect(String(now().problem?.error)).toContain('onCardCreate must resolve')
+  expect(String(now().problems[0]?.error)).toContain('onCardCreate must resolve')
 })
 
 test('an update takes over what the backend corrected, but never the position', async () => {
@@ -164,6 +247,25 @@ test('a change to a card that a reload removed is reported and not sent', async 
   expect(layout()).toBe('c | d | a')
 })
 
+test('deleting a card that a reload removed counts as done', async () => {
+  const { calls, handler } = manual()
+  const onCardDelete = vi.fn(async () => {})
+  const { now } = board({ onCardMove: handler, onCardDelete })
+  void now().moveCard('a', 'done', 0)
+  const gone = now().deleteCard('b')
+  now().load({ cards: cards().filter((card) => card.id !== 'b') })
+  calls[0]!.resolve()
+  expect(await gone).toBe(true)
+  expect(onCardDelete).not.toHaveBeenCalled()
+})
+
+test('a reload that removes the lane under the held card ends the drag', () => {
+  const { now } = board({ onCardMove: async () => {} })
+  now().hold({ cardId: 'a', laneId: 'done', after: null, by: 'keyboard' })
+  now().load({ lanes: lanes.slice(0, 2) })
+  expect(now().held).toBeNull()
+})
+
 test('a reload that removes the held card ends the drag', () => {
   const { now } = board({ onCardMove: async () => {} })
   now().hold({ cardId: 'a', laneId: 'done', after: null, by: 'keyboard' })
@@ -176,7 +278,7 @@ test('enforce: unsaved cards count too, moves inside a full lane and out of it s
   const { now, layout } = board({ onCardMove: handler, onCardCreate: vi.fn(), wipMode: 'enforce' })
   void now().moveCard('a', 'doing', 0)
   expect(await now().moveCard('b', 'doing', 0)).toBe(false)
-  expect(now().problem?.error).toBeInstanceOf(WipLimitError)
+  expect(now().problems[0]?.error).toBeInstanceOf(WipLimitError)
   expect(await now().createCard('doing', { title: 'New' })).toBe(false)
   expect(layout()).toBe('b c | a d | ')
 
@@ -199,6 +301,29 @@ test('enforce: a card is not sent into a lane that is full again because the mov
   expect(await into).toBe(false)
   expect(calls).toHaveLength(2)
   expect(layout()).toBe('b c | d a | ')
+})
+
+test('enforce: a new card is not sent either when its place was not freed after all', async () => {
+  const { calls, handler } = manual()
+  const onCardCreate = vi.fn()
+  const { now, layout } = board({ onCardMove: handler, onCardCreate, wipMode: 'enforce' })
+  void now().moveCard('a', 'doing', 1)
+  calls[0]!.resolve()
+  await settle()
+  void now().moveCard('d', 'done', 0)
+  const created = now().createCard('doing', { title: 'New' })
+  calls[1]!.reject(new Error('offline'))
+  expect(await created).toBe(false)
+  expect(onCardCreate).not.toHaveBeenCalled()
+  expect(layout()).toBe('b c | d a | ')
+})
+
+test('a lane that does not exist takes no card', async () => {
+  const onCardMove = vi.fn(async () => {})
+  const { now, layout } = board({ onCardMove })
+  expect(await now().moveCard('a', 'nowhere', 0)).toBe(false)
+  expect(onCardMove).not.toHaveBeenCalled()
+  expect(layout()).toBe('a b c | d | ')
 })
 
 test('warn: a full lane takes the card', async () => {

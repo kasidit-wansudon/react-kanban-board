@@ -54,7 +54,8 @@ export interface BoardStore {
   creating: ReadonlySet<string>
   filter: Filter
   held: Held | null
-  problem: Problem | null
+  /** Changes that were refused or not saved, oldest first. They are undone already. */
+  problems: Problem[]
   wipMode: 'warn' | 'enforce'
   /** What the given handlers allow; the board hides everything else. */
   can: Record<'move' | 'create' | 'update' | 'delete', boolean>
@@ -65,8 +66,9 @@ export interface BoardStore {
   updateCard: (cardId: string, data: CardData) => Promise<boolean>
   deleteCard: (cardId: string) => Promise<boolean>
 
+  /** Repeats everything in `problems`, in the old order. */
   retry: () => Promise<boolean>
-  dismissProblem: () => void
+  dismissProblems: () => void
   setFilter: (filter: Filter) => void
 
   hold: (held: Held | null) => void
@@ -92,7 +94,15 @@ const settings = (options: BoardOptions) => ({
   },
 })
 
-const cardIdOf = (change: Change) => (change.type === 'create' ? change.card.id : change.cardId)
+export const cardIdOf = (change: Change) => (change.type === 'create' ? change.card.id : change.cardId)
+
+/** Does `next` make it pointless to repeat `old`? Two edits do so only if they touch the same fields. */
+function replaces(next: Change, old: Change): boolean {
+  if (cardIdOf(next) !== cardIdOf(old)) return false
+  if (next.type === 'update' && old.type === 'update') return Object.keys(old.data).every((field) => field in next.data)
+  return next.type === 'delete' || next.type === old.type
+}
+
 let temporaryIds = 0
 
 export function createBoardStore(
@@ -115,9 +125,11 @@ export function createBoardStore(
         cards,
         saving: new Set(queue.map(({ change }) => cardIdOf(change))),
         creating: new Set(queue.flatMap(({ change }) => (change.type === 'create' ? [change.card.id] : []))),
-        held: held && cards.some((card) => card.id === held.cardId) ? held : null,
+        held: held && laneOf(held.laneId) && cards.some((card) => card.id === held.cardId) ? held : null,
       })
     }
+
+    const report = (problem: Problem) => set({ problems: [...get().problems, problem] })
 
     function assertRoom(cards: Card[], laneId: string, cardId: string) {
       const lane = laneOf(laneId)
@@ -139,7 +151,10 @@ export function createBoardStore(
         return apply(saved, { type: 'create', card: { ...change.card, ...created, laneId, order: change.card.order } })
       }
 
-      if (!saved.some((card) => card.id === change.cardId)) throw new Error('the card no longer exists')
+      if (!saved.some((card) => card.id === change.cardId)) {
+        if (change.type === 'delete') return saved // somebody else was faster
+        throw new Error('the card no longer exists')
+      }
       if (change.type === 'move') {
         // Another change may have failed since the drop, so limit and index are worked out again.
         assertRoom(saved, change.laneId, change.cardId)
@@ -171,10 +186,14 @@ export function createBoardStore(
           failure = { error }
         }
         queue = queue.slice(1)
-        if (failure) set({ problem: { error: failure.error, change, title } })
+        if (failure) report({ error: failure.error, change, title })
         publish()
         done(!failure)
-        if (failure) options.onError?.(failure.error, change)
+        try {
+          if (failure) options.onError?.(failure.error, change)
+        } catch (error) {
+          console.error(error) // a bug in the callback must not stop the queue
+        }
       }
       running = false
     }
@@ -185,24 +204,27 @@ export function createBoardStore(
     function enqueue(change: Change): Promise<boolean> {
       return new Promise((done) => {
         queue = [...queue, { change, done }]
-        set({ problem: null })
         publish()
         void run()
       })
     }
 
-    function change(next: Change): Promise<boolean> {
-      const { cards, creating, can } = get()
+    function change(next: Change, repeated = false): Promise<boolean> {
+      const { cards, creating, can, problems } = get()
       const id = cardIdOf(next)
       if (!can[next.type] || creating.has(id)) return Promise.resolve(false)
       if (next.type !== 'create' && !cards.some((card) => card.id === id)) return Promise.resolve(false)
+      if (!repeated) {
+        // A full lane is old news after the next change. Changes that were lost stay on the list.
+        set({ problems: problems.filter((old) => !(old.error instanceof WipLimitError) && !replaces(next, old.change)) })
+      }
       const laneId = next.type === 'create' ? next.card.laneId : next.type === 'move' ? next.laneId : null
       if (laneId !== null) {
         if (!laneOf(laneId)) return Promise.resolve(false)
         try {
           assertRoom(cards, laneId, id)
         } catch (error) {
-          set({ problem: { error, change: next, title: titleOf(next) } })
+          report({ error, change: next, title: titleOf(next) })
           return Promise.resolve(false)
         }
       }
@@ -224,7 +246,7 @@ export function createBoardStore(
       creating: new Set(),
       filter: {},
       held: null,
-      problem: null,
+      problems: [],
       ...settings(initial),
 
       moveCard: move,
@@ -236,12 +258,13 @@ export function createBoardStore(
       updateCard: (cardId, data) => change({ type: 'update', cardId, data }),
       deleteCard: (cardId) => change({ type: 'delete', cardId }),
 
-      retry: () => {
-        const problem = get().problem
-        set({ problem: null })
-        return problem ? change(problem.change) : Promise.resolve(false)
+      retry: async () => {
+        const { problems } = get()
+        set({ problems: [] })
+        const results = await Promise.all(problems.map((problem) => change(problem.change, true)))
+        return results.length > 0 && results.every(Boolean)
       },
-      dismissProblem: () => set({ problem: null }),
+      dismissProblems: () => set({ problems: [] }),
       setFilter: (filter) => set({ filter }),
 
       hold: (held) => {

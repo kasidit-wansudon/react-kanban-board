@@ -1,5 +1,5 @@
 import { useDraggable, useDroppable } from '@dnd-kit/react'
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { cardsIn, dueDay, isFull, localDay, type Card, type Lane } from './board.ts'
 import { useBoard, useBoardStore } from './context.tsx'
 
@@ -161,6 +161,11 @@ function Composer({ lane, full }: { lane: Lane; full: boolean }) {
   const { messages: m } = useBoard()
   const createCard = useBoardStore((board) => board.createCard)
   const [open, setOpen] = useState(false)
+  const closed = useRef(false)
+  const close = () => {
+    closed.current = true
+    setOpen(false)
+  }
   if (full) {
     // The last free place was filled from this form: keep the focus here instead of losing it.
     return (
@@ -171,7 +176,7 @@ function Composer({ lane, full }: { lane: Lane; full: boolean }) {
   }
   if (!open) {
     return (
-      <button type="button" className="kb-add" onClick={() => setOpen(true)}>
+      <button type="button" className="kb-add" autoFocus={closed.current} onClick={() => setOpen(true)}>
         {m.addCard}
         <span className="kb-hidden">: {lane.title}</span>
       </button>
@@ -187,12 +192,12 @@ function Composer({ lane, full }: { lane: Lane; full: boolean }) {
     form.reset()
   }
   return (
-    <form className="kb-composer" onSubmit={submit} onKeyDown={(event) => event.key === 'Escape' && setOpen(false)}>
+    <form className="kb-composer" onSubmit={submit} onKeyDown={(event) => event.key === 'Escape' && close()}>
       <input name="title" aria-label={m.addCardTo(lane.title)} placeholder={m.title} autoFocus autoComplete="off" />
       <button type="submit" className="kb-primary">
         {m.addCard}
       </button>
-      <button type="button" onClick={() => setOpen(false)}>
+      <button type="button" onClick={close}>
         {m.cancel}
       </button>
     </form>
